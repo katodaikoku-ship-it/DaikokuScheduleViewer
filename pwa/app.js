@@ -3,24 +3,113 @@
 
   const STORAGE_SELECTED_KEY = "daikoku_selected_person_key";
   const STORAGE_FILTER_ONLY_KEY = "daikoku_filter_only_scheduled";
-  const DATA_URL = "./data/schedule.json";
+  const STORAGE_PASSCODE_KEY = "daikoku_passcode";
+  const ENCRYPTED_DATA_URL = "./data/schedule.enc.json";
+  const PLAIN_DATA_URL = "./data/schedule.json";
 
   const state = {
+    rawEnvelope: null,
     payload: null,
+    passcode: localStorage.getItem(STORAGE_PASSCODE_KEY) || "",
     selectedDate: null,
     selectedKey: localStorage.getItem(STORAGE_SELECTED_KEY) || null,
-    onlyScheduled: localStorage.getItem(STORAGE_FILTER_ONLY_KEY) === "true"
+    onlyScheduled: localStorage.getItem(STORAGE_FILTER_ONLY_KEY) === "true",
+    isEncrypted: false
   };
 
   const els = {
     metaStatus: document.getElementById("meta-status"),
     filterToggle: document.getElementById("filter-toggle"),
+    lockBtn: document.getElementById("lock-btn"),
     refreshBtn: document.getElementById("refresh-btn"),
+    lockScreen: document.getElementById("lock-screen"),
+    unlockForm: document.getElementById("unlock-form"),
+    passcodeInput: document.getElementById("passcode-input"),
+    rememberPasscode: document.getElementById("remember-passcode"),
+    unlockError: document.getElementById("unlock-error"),
+    unlockSubmit: document.getElementById("unlock-submit"),
+    dateBar: document.getElementById("date-bar"),
     dateList: document.getElementById("date-list"),
+    mainContent: document.getElementById("main-content"),
     nameList: document.getElementById("name-list"),
     personCount: document.getElementById("person-count"),
     detailContent: document.getElementById("detail-content")
   };
+
+  function base64ToBytes(b64) {
+    const binary = atob(b64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  }
+
+  async function decryptEnvelope(envelope, passcode) {
+    if (!window.crypto || !window.crypto.subtle) {
+      throw new Error("このブラウザ環境では暗号化復号（Web Crypto API）を利用できません。HTTPS でアクセスしてください。");
+    }
+
+    const encoder = new TextEncoder();
+    const keyMaterial = await window.crypto.subtle.importKey(
+      "raw",
+      encoder.encode(passcode),
+      "PBKDF2",
+      false,
+      ["deriveKey"]
+    );
+
+    const aesKey = await window.crypto.subtle.deriveKey(
+      {
+        name: "PBKDF2",
+        salt: base64ToBytes(envelope.salt),
+        iterations: Number(envelope.iterations) || 200000,
+        hash: "SHA-256"
+      },
+      keyMaterial,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["decrypt"]
+    );
+
+    const decryptedBuffer = await window.crypto.subtle.decrypt(
+      {
+        name: "AES-GCM",
+        iv: base64ToBytes(envelope.iv)
+      },
+      aesKey,
+      base64ToBytes(envelope.ciphertext)
+    );
+
+    const jsonText = new TextDecoder().decode(decryptedBuffer);
+    return JSON.parse(jsonText);
+  }
+
+  function showLockScreen(errorMsg = "") {
+    els.lockScreen.classList.remove("hidden");
+    els.dateBar.classList.add("hidden");
+    els.mainContent.classList.add("hidden");
+    els.filterToggle.classList.add("hidden");
+    els.lockBtn.classList.add("hidden");
+    els.metaStatus.textContent = "ロック中";
+
+    if (errorMsg) {
+      els.unlockError.textContent = errorMsg;
+      els.unlockError.classList.remove("hidden");
+    } else {
+      els.unlockError.textContent = "";
+      els.unlockError.classList.add("hidden");
+    }
+    els.passcodeInput.focus();
+  }
+
+  function showAppContent() {
+    els.lockScreen.classList.add("hidden");
+    els.dateBar.classList.remove("hidden");
+    els.mainContent.classList.remove("hidden");
+    els.filterToggle.classList.remove("hidden");
+    els.lockBtn.classList.toggle("hidden", !state.isEncrypted);
+  }
 
   function formatGeneratedAt(isoString) {
     if (!isoString) return "";
@@ -153,7 +242,6 @@
       return;
     }
 
-    // 選択中の人物が現在のリストに存在しない場合は先頭を選択
     if (!schedules.some((item) => item.selectionKey === state.selectedKey)) {
       state.selectedKey = schedules[0].selectionKey;
     }
@@ -282,6 +370,7 @@
   }
 
   function renderAll() {
+    showAppContent();
     updateFilterButton();
     renderMetaStatus(false);
     renderDateBar();
@@ -294,6 +383,7 @@
   }
 
   function renderLoadError(message) {
+    showAppContent();
     renderMetaStatus(true);
     els.dateList.replaceChildren();
     els.nameList.replaceChildren();
@@ -306,30 +396,71 @@
     els.detailContent.appendChild(box);
   }
 
+  function applyDecryptedPayload(payload) {
+    if (!payload || !Array.isArray(payload.days) || payload.days.length === 0) {
+      throw new Error("スケジュールデータの形式が不正、または日付データが空です。");
+    }
+    state.payload = payload;
+    const baseDay = payload.days.find((d) => d.is_base_date) || payload.days[0];
+    if (!state.selectedDate || !payload.days.some((d) => d.date === state.selectedDate)) {
+      state.selectedDate = baseDay.date;
+    }
+    renderAll();
+  }
+
+  async function tryUnlockWithPasscode(passcode, persist) {
+    const payload = await decryptEnvelope(state.rawEnvelope, passcode);
+    state.passcode = passcode;
+    if (persist) {
+      localStorage.setItem(STORAGE_PASSCODE_KEY, passcode);
+    } else {
+      localStorage.removeItem(STORAGE_PASSCODE_KEY);
+    }
+    applyDecryptedPayload(payload);
+  }
+
   async function loadSchedule(forceNetwork = false) {
     try {
       const fetchOptions = forceNetwork ? { cache: "no-store" } : {};
-      const response = await fetch(DATA_URL, fetchOptions);
-      if (!response.ok) {
-        if (response.status === 404) {
+      const encResponse = await fetch(ENCRYPTED_DATA_URL, fetchOptions);
+
+      if (encResponse.ok) {
+        state.isEncrypted = true;
+        state.rawEnvelope = await encResponse.json();
+        if (state.passcode) {
+          try {
+            const payload = await decryptEnvelope(state.rawEnvelope, state.passcode);
+            applyDecryptedPayload(payload);
+            return;
+          } catch {
+            state.passcode = "";
+            localStorage.removeItem(STORAGE_PASSCODE_KEY);
+            showLockScreen("保存されていたパスコードで復号できませんでした。再入力してください。");
+            return;
+          }
+        }
+        showLockScreen();
+        return;
+      }
+
+      if (encResponse.status !== 404) {
+        throw new Error(`データ取得エラー (HTTP ${encResponse.status})`);
+      }
+
+      // 暗号化ファイルがない場合のみ、ローカル平文データへフォールバック
+      const plainResponse = await fetch(PLAIN_DATA_URL, fetchOptions);
+      if (!plainResponse.ok) {
+        if (plainResponse.status === 404) {
           throw new Error(
-            "スケジュールデータ（data/schedule.json）がまだ作成されていません。Windows側で extract_schedule.py を実行して GitHub へ push してください。"
+            "スケジュールデータ（data/schedule.enc.json）がまだ作成されていません。Windows側で extract_schedule.py を実行して GitHub へ push してください。"
           );
         }
-        throw new Error(`データ取得エラー (HTTP ${response.status})`);
+        throw new Error(`データ取得エラー (HTTP ${plainResponse.status})`);
       }
 
-      const payload = await response.json();
-      if (!payload || !Array.isArray(payload.days) || payload.days.length === 0) {
-        throw new Error("スケジュールデータの形式が不正、または日付データが空です。");
-      }
-
-      state.payload = payload;
-      const baseDay = payload.days.find((d) => d.is_base_date) || payload.days[0];
-      if (!state.selectedDate || !payload.days.some((d) => d.date === state.selectedDate)) {
-        state.selectedDate = baseDay.date;
-      }
-      renderAll();
+      state.isEncrypted = false;
+      const payload = await plainResponse.json();
+      applyDecryptedPayload(payload);
     } catch (err) {
       renderLoadError(err instanceof Error ? err.message : "データの読み込みに失敗しました。");
     }
@@ -345,6 +476,31 @@
     }
   }
 
+  els.unlockForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const passcode = els.passcodeInput.value;
+    if (!passcode || !state.rawEnvelope) return;
+
+    els.unlockSubmit.disabled = true;
+    els.unlockError.classList.add("hidden");
+    try {
+      await tryUnlockWithPasscode(passcode, els.rememberPasscode.checked);
+      els.passcodeInput.value = "";
+    } catch {
+      showLockScreen("パスコードが正しくありません。");
+    } finally {
+      els.unlockSubmit.disabled = false;
+    }
+  });
+
+  els.lockBtn.addEventListener("click", () => {
+    state.passcode = "";
+    state.payload = null;
+    localStorage.removeItem(STORAGE_PASSCODE_KEY);
+    els.passcodeInput.value = "";
+    showLockScreen();
+  });
+
   els.filterToggle.addEventListener("click", () => {
     state.onlyScheduled = !state.onlyScheduled;
     localStorage.setItem(STORAGE_FILTER_ONLY_KEY, String(state.onlyScheduled));
@@ -355,8 +511,12 @@
     loadSchedule(true);
   });
 
-  window.addEventListener("online", () => renderMetaStatus(false));
-  window.addEventListener("offline", () => renderMetaStatus(false));
+  window.addEventListener("online", () => {
+    if (state.payload) renderMetaStatus(false);
+  });
+  window.addEventListener("offline", () => {
+    if (state.payload) renderMetaStatus(false);
+  });
 
   registerServiceWorker();
   loadSchedule(false);

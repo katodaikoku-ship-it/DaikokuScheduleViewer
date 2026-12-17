@@ -16,10 +16,11 @@
         └─ 縦画面 UI（上部: 日付ボタン / 左: 名前 / 右: 詳細）
 ```
 
-> **採用した配信方式（案A）**
-> - **GitHub Pages** へ `pwa/` ディレクトリを公開し、Windows 11 で Python 抽出スクリプトを実行して `pwa/data/schedule.json` を更新・GitHub へ push する運用を採用する。
+> **採用した配信方式（案A＋簡易パスコード暗号化）**
+> - **GitHub Pages** へ `pwa/` ディレクトリを公開し、Windows 11 で Python 抽出スクリプトを実行して暗号化済み `pwa/data/schedule.enc.json` を更新・GitHub へ push する運用を採用する。
+> - `backend/extract_schedule.py` は `DAIKOKU_PASSCODE` を使ってスケジュール JSON を **PBKDF2-SHA256 + AES-256-GCM** で暗号化し、PWA 側はブラウザ内の Web Crypto API でパスコード入力時にのみ復号する。
+> - 検索エンジン避けとして `pwa/robots.txt` と `<meta name="robots" content="noindex, nofollow">` を配置する。
 > - `.github/workflows/deploy-pages.yml` により `main` ブランチ更新時に `pwa/` を自動デプロイする。
-> - **セキュリティ注意**: `ツール要件.txt` 等に OneDrive 共有 URL が記載されているため、公開範囲に応じて GitHub リポジトリを Private にするか、公開前に共有 URL をリポジトリから除外して `.env` のみで管理すること。
 
 ---
 

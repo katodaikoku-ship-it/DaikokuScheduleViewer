@@ -22,6 +22,17 @@ function Resolve-PythonCommand {
     throw "Python が見つかりません。PATH または Python 3.14 のインストール先を確認してください。"
 }
 
+function Resolve-GitCommand {
+    if (Get-Command "git" -ErrorAction SilentlyContinue) {
+        return "git"
+    }
+    $fallback = "C:\Program Files\Git\cmd\git.exe"
+    if (Test-Path $fallback) {
+        return $fallback
+    }
+    throw "Git が見つかりません。PATH または C:\Program Files\Git を確認してください。"
+}
+
 $PythonExe = Resolve-PythonCommand
 $ArgsList = @($ExtractScript)
 if ($Date -ne "") {
@@ -35,17 +46,18 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 if ($Push) {
+    $GitExe = Resolve-GitCommand
     Push-Location $ProjectRoot
     try {
-        git add "pwa/data/schedule.json"
-        $diff = git diff --cached --name-only
+        & $GitExe add -A "pwa/data/"
+        $diff = & $GitExe diff --cached --name-only
         if (-not $diff) {
-            Write-Host "schedule.json に変更はありませんでした。"
+            Write-Host "schedule.enc.json に変更はありませんでした。"
             exit 0
         }
         $commitDate = if ($Date -ne "") { $Date } else { Get-Date -Format "yyyy-MM-dd" }
-        git commit -m "Update schedule data ($commitDate)"
-        git push
+        & $GitExe commit -m "Update encrypted schedule data ($commitDate)"
+        & $GitExe push
         Write-Host "GitHub へ push しました。"
     } finally {
         Pop-Location

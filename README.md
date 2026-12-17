@@ -37,7 +37,9 @@ DaikokuScheduleViewer/
    py -m pip install -r backend/requirements.txt
    ```
 2. **環境変数の設定**
-   `backend/.env.example` をコピーして `backend/.env` を作成し、`DAIKOKU_EXCEL_URL` に OneDrive 上の Excel 共有 URL を設定します（`.env` は `.gitignore` により Git 管理対象外です）。
+   `backend/.env.example` をコピーして `backend/.env` を作成し、以下を設定します（`.env` は `.gitignore` により Git 管理対象外です）。
+   - `DAIKOKU_EXCEL_URL`: OneDrive 上の Excel 共有 URL
+   - `DAIKOKU_PASSCODE`: PWA 閲覧時に要求するパスコード（AES-256-GCM 暗号化に使用）
 
 ## 使い方
 

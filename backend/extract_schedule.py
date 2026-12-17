@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """
-大黒予定（Excel）から基準日前後のスケジュールを抽出し、PWA用JSONを出力するスクリプト。
+大黒予定（Excel）から基準日前後のスケジュールを抽出し、PWA用暗号化JSONを出力するスクリプト。
 
 使用方法:
     python extract_schedule.py
-    python extract_schedule.py --date 2026-12-17
-    python extract_schedule.py --file path/to/schedule.xlsx --date 2026/12/17
+    python extract_schedule.py --date 2026-12-17 --passcode <パスコード>
+    python extract_schedule.py --file path/to/schedule.xlsx --plain
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -23,6 +24,9 @@ from typing import Any
 
 import openpyxl
 import requests
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from dotenv import load_dotenv
 from openpyxl.workbook.workbook import Workbook
 from openpyxl.worksheet.worksheet import Worksheet
@@ -33,6 +37,9 @@ FIRST_DATA_ROW = 5
 ROWS_PER_PERSON = 3
 DAY_START_COLUMN_INDEX = 5  # E列 = 1日
 WEEKDAY_HEADER_ROW = 4
+PBKDF2_ITERATIONS = 200_000
+SALT_BYTES = 16
+IV_BYTES = 12
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -130,7 +137,11 @@ def normalize_cell_text(value: Any) -> str:
     if value is None:
         return ""
     if isinstance(value, datetime):
-        return value.strftime("%Y-%m-%d %H:%M") if (value.hour or value.minute) else value.strftime("%Y-%m-%d")
+        return (
+            value.strftime("%Y-%m-%d %H:%M")
+            if (value.hour or value.minute)
+            else value.strftime("%Y-%m-%d")
+        )
     if isinstance(value, date):
         return value.strftime("%Y-%m-%d")
     if isinstance(value, float) and value.is_integer():
@@ -166,7 +177,6 @@ def resolve_weekday(target_date: date, sheet: Worksheet | None, col: int) -> str
             sheet.cell(row=WEEKDAY_HEADER_ROW, column=col).value
         )
         if raw_weekday:
-            # 「(水)」「水曜日」などの表記を1文字の曜日に揃える場合も、基本1文字目を優先判定
             for wd in JA_WEEKDAYS:
                 if wd in raw_weekday:
                     return wd
@@ -259,8 +269,55 @@ def extract_from_excel_path(
             workbook.close()
 
 
+def derive_aes_key(
+    passcode: str, salt: bytes, iterations: int = PBKDF2_ITERATIONS
+) -> bytes:
+    """PBKDF2-HMAC-SHA256 でパスコードから 256-bit AES 鍵を導出する。"""
+    if not passcode:
+        raise ValueError("パスコードが空です")
+    kdf = PBKDF2HMAC(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=salt,
+        iterations=iterations,
+    )
+    return kdf.derive(passcode.encode("utf-8"))
+
+
+def encrypt_schedule_payload(
+    data: dict[str, Any],
+    passcode: str,
+    iterations: int = PBKDF2_ITERATIONS,
+) -> dict[str, Any]:
+    """スケジュール辞書を AES-256-GCM で暗号化した JSON エンベロープを返す。"""
+    salt = os.urandom(SALT_BYTES)
+    iv = os.urandom(IV_BYTES)
+    key = derive_aes_key(passcode, salt, iterations=iterations)
+    plaintext = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ciphertext = AESGCM(key).encrypt(iv, plaintext, None)
+    return {
+        "version": 1,
+        "kdf": "PBKDF2-SHA256",
+        "iterations": iterations,
+        "salt": base64.b64encode(salt).decode("ascii"),
+        "iv": base64.b64encode(iv).decode("ascii"),
+        "ciphertext": base64.b64encode(ciphertext).decode("ascii"),
+    }
+
+
+def decrypt_schedule_payload(envelope: dict[str, Any], passcode: str) -> dict[str, Any]:
+    """暗号化エンベロープを復号して元のスケジュール辞書を返す。"""
+    salt = base64.b64decode(envelope["salt"])
+    iv = base64.b64decode(envelope["iv"])
+    ciphertext = base64.b64decode(envelope["ciphertext"])
+    iterations = int(envelope["iterations"])
+    key = derive_aes_key(passcode, salt, iterations=iterations)
+    plaintext = AESGCM(key).decrypt(iv, ciphertext, None)
+    return json.loads(plaintext.decode("utf-8"))
+
+
 def write_schedule_json(data: dict[str, Any], output_path: Path) -> None:
-    """抽出したスケジュールデータを UTF-8 JSON として保存する。"""
+    """スケジュールデータ（暗号化済みまたは平文）を UTF-8 JSON として保存する。"""
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(
         json.dumps(data, ensure_ascii=False, indent=2) + "\n",
@@ -270,10 +327,10 @@ def write_schedule_json(data: dict[str, Any], output_path: Path) -> None:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     project_root = Path(__file__).resolve().parent.parent
-    default_output = project_root / "pwa" / "data" / "schedule.json"
+    default_encrypted_output = project_root / "pwa" / "data" / "schedule.enc.json"
 
     parser = argparse.ArgumentParser(
-        description="大黒予定（Excel）から指定基準日前後の予定を抽出し、PWA用JSONを出力します。"
+        description="大黒予定（Excel）から指定基準日前後の予定を抽出し、PWA用暗号化JSONを出力します。"
     )
     parser.add_argument(
         "--date",
@@ -306,11 +363,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="OneDrive 上の Excel 共有 URL（省略時は環境変数 DAIKOKU_EXCEL_URL を使用）",
     )
     parser.add_argument(
+        "--passcode",
+        "-p",
+        default=None,
+        help="暗号化パスコード（省略時は環境変数 DAIKOKU_PASSCODE を使用）",
+    )
+    parser.add_argument(
+        "--plain",
+        action="store_true",
+        help="暗号化せず平文JSONを出力します（ローカル検証専用）",
+    )
+    parser.add_argument(
         "--output",
         "-o",
         type=Path,
         default=None,
-        help=f"出力先 JSON パス（デフォルト: {default_output}）",
+        help=f"出力先 JSON パス（デフォルト: {default_encrypted_output}）",
     )
     return parser.parse_args(argv)
 
@@ -329,14 +397,26 @@ def main(argv: list[str] | None = None) -> int:
         print(f"エラー: {err}", file=sys.stderr)
         return 1
 
+    passcode = args.passcode if args.passcode is not None else os.getenv("DAIKOKU_PASSCODE", "")
+    if not args.plain and not passcode:
+        print(
+            "エラー: 暗号化用パスコードが設定されていません。"
+            "backend/.env の DAIKOKU_PASSCODE を設定するか、--passcode を指定してください"
+            "（ローカル検証のみ --plain が利用できます）。",
+            file=sys.stderr,
+        )
+        return 1
+
     output_env = os.getenv("OUTPUT_JSON_PATH")
     if args.output is not None:
         output_path = args.output
+    elif args.plain:
+        output_path = project_root / "pwa" / "data" / "schedule.json"
     elif output_env:
         env_path = Path(output_env)
         output_path = env_path if env_path.is_absolute() else (backend_dir / env_path).resolve()
     else:
-        output_path = project_root / "pwa" / "data" / "schedule.json"
+        output_path = project_root / "pwa" / "data" / "schedule.enc.json"
 
     temp_download_path: Path | None = None
     try:
@@ -358,16 +438,27 @@ def main(argv: list[str] | None = None) -> int:
             download_excel_from_onedrive(excel_url, temp_download_path)
             excel_path = temp_download_path
 
-        data = extract_from_excel_path(
+        schedule_data = extract_from_excel_path(
             excel_path,
             base_date=base_date,
             days_before=args.days_before,
             days_after=args.days_after,
         )
-        write_schedule_json(data, output_path)
+        if args.plain:
+            output_payload = schedule_data
+            mode_label = "平文"
+        else:
+            output_payload = encrypt_schedule_payload(schedule_data, passcode=passcode)
+            mode_label = "暗号化"
+            # 同じディレクトリに過去の平文 schedule.json が残っていた場合は削除する
+            plain_sibling = output_path.parent / "schedule.json"
+            if plain_sibling != output_path:
+                plain_sibling.unlink(missing_ok=True)
+
+        write_schedule_json(output_payload, output_path)
         print(
-            f"出力完了: {output_path} "
-            f"(基準日: {data['base_date']}, 日数: {len(data['days'])}日分)"
+            f"出力完了（{mode_label}）: {output_path} "
+            f"(基準日: {schedule_data['base_date']}, 日数: {len(schedule_data['days'])}日分)"
         )
         return 0
     except Exception as err:

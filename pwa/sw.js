@@ -1,5 +1,5 @@
-const CACHE_NAME = "daikoku-schedule-shell-v1";
-const DATA_CACHE_NAME = "daikoku-schedule-data-v1";
+const CACHE_NAME = "daikoku-schedule-shell-v2";
+const DATA_CACHE_NAME = "daikoku-schedule-data-v2";
 
 const SHELL_ASSETS = [
   "./",
@@ -43,8 +43,11 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // スケジュールJSONは最新データ優先（Network-First）
-  if (url.pathname.endsWith("/data/schedule.json") || url.pathname.endsWith("schedule.json")) {
+  // スケジュールJSON（暗号化/平文）は最新データ優先（Network-First）
+  if (
+    url.pathname.endsWith("/data/schedule.enc.json") ||
+    url.pathname.endsWith("/data/schedule.json")
+  ) {
     event.respondWith(networkFirstData(request));
     return;
   }

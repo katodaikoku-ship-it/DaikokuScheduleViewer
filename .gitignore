@@ -19,6 +19,7 @@ env/
 *.xlsx
 *.tmp
 *.log
+pwa/data/schedule.json
 dist/
 build/
 

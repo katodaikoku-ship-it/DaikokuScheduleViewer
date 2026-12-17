@@ -392,3 +392,94 @@ body {
   font-size: 0.85rem;
   line-height: 1.5;
 }
+
+.hidden {
+  display: none !important;
+}
+
+/* パスコード入力画面 */
+.lock-screen {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: var(--bg);
+}
+
+.lock-card {
+  width: 100%;
+  max-width: 340px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 22px 18px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lock-title {
+  margin: 0;
+  font-size: 1.08rem;
+  font-weight: 700;
+  text-align: center;
+}
+
+.lock-desc {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--text-muted);
+  text-align: center;
+  line-height: 1.5;
+}
+
+.lock-input {
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 1rem;
+  outline: none;
+  background: var(--surface-muted);
+  color: var(--text);
+}
+
+.lock-input:focus {
+  border-color: var(--primary);
+  background: var(--surface);
+}
+
+.lock-remember {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.84rem;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.lock-error {
+  margin: 0;
+  font-size: 0.82rem;
+  color: #dc2626;
+  text-align: center;
+}
+
+.lock-submit {
+  width: 100%;
+  padding: 12px;
+  border: none;
+  border-radius: 10px;
+  background: var(--primary);
+  color: #ffffff;
+  font-size: 0.96rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.lock-submit:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}

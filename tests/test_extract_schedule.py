@@ -5,6 +5,7 @@ import unittest
 from datetime import date, datetime, timezone, timedelta
 from pathlib import Path
 
+from cryptography.exceptions import InvalidTag
 import openpyxl
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -156,7 +157,15 @@ class TestExtractSchedule(unittest.TestCase):
             wb.close()
 
             exit_code = es.main(
-                ["--file", str(excel_path), "--date", "2026-12-17", "--output", str(output_path)]
+                [
+                    "--file",
+                    str(excel_path),
+                    "--date",
+                    "2026-12-17",
+                    "--plain",
+                    "--output",
+                    str(output_path),
+                ]
             )
             self.assertEqual(exit_code, 0)
             self.assertTrue(output_path.exists())
@@ -166,6 +175,71 @@ class TestExtractSchedule(unittest.TestCase):
             self.assertEqual(len(loaded["days"]), 9)
             base_day = next(d for d in loaded["days"] if d["is_base_date"])
             self.assertEqual(base_day["schedules"][0]["vehicle"], "8899")
+
+    def test_encrypt_decrypt_roundtrip_and_wrong_passcode(self) -> None:
+        sample = {
+            "generated_at": "2026-12-17T16:00:00+09:00",
+            "base_date": "2026-12-17",
+            "days": [{"date": "2026-12-17", "schedules": [{"name": "高橋", "title": "東京便"}]}],
+        }
+        envelope = es.encrypt_schedule_payload(sample, passcode="secret-pass-123", iterations=10_000)
+        self.assertEqual(envelope["kdf"], "PBKDF2-SHA256")
+        self.assertNotIn("高橋", json.dumps(envelope, ensure_ascii=False))
+
+        decrypted = es.decrypt_schedule_payload(envelope, passcode="secret-pass-123")
+        self.assertEqual(decrypted, sample)
+
+        with self.assertRaises(InvalidTag):
+            es.decrypt_schedule_payload(envelope, passcode="wrong-pass")
+
+    def test_cli_encrypted_output_and_missing_passcode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            excel_path = tmp_path / "sample.xlsx"
+            output_path = tmp_path / "out" / "schedule.enc.json"
+
+            wb = openpyxl.Workbook()
+            wb.remove(wb.active)
+            _create_month_sheet(
+                wb,
+                "2026年12月ー予定表",
+                people=["高橋"],
+                entries={("高橋", 17): ("定期便", "本社〜千葉", "8899")},
+            )
+            wb.save(excel_path)
+            wb.close()
+
+            # パスコード未指定・--plain なしはエラー終了
+            missing_code = es.main(
+                [
+                    "--file",
+                    str(excel_path),
+                    "--date",
+                    "2026-12-17",
+                    "--passcode",
+                    "",
+                    "--output",
+                    str(output_path),
+                ]
+            )
+            self.assertEqual(missing_code, 1)
+
+            ok_code = es.main(
+                [
+                    "--file",
+                    str(excel_path),
+                    "--date",
+                    "2026-12-17",
+                    "--passcode",
+                    "test-pass-999",
+                    "--output",
+                    str(output_path),
+                ]
+            )
+            self.assertEqual(ok_code, 0)
+            envelope = json.loads(output_path.read_text(encoding="utf-8"))
+            restored = es.decrypt_schedule_payload(envelope, "test-pass-999")
+            self.assertEqual(restored["base_date"], "2026-12-17")
 
 
 if __name__ == "__main__":
